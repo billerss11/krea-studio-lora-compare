@@ -1,11 +1,13 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+import { buildHDResultActions } from "./hd.js";
 
 const RESULT_NODE = "KreaStudioCompareResult";
 const OVERVIEW_NODE = "KreaStudioCompareOverview";
 const STYLE = document.createElement("style");
 STYLE.textContent = [
   ".krea-compare { height: 100%; min-height: 229px; box-sizing: border-box; padding: 3px 2px 7px; display: flex; flex-direction: column; gap: 5px; color: #d7e3e9; font: 12px system-ui, sans-serif; }",
+  ".krea-compare:has(.krea-compare-hd:not([hidden])) { min-height: 253px; }",
   ".krea-compare [hidden] { display: none !important; }",
   ".krea-compare-toolbar, .krea-compare-labels { display: flex; justify-content: space-between; align-items: center; gap: 5px; min-height: 20px; }",
   ".krea-compare-toolbar select { min-width: 0; max-width: 100%; text-overflow: ellipsis; color: inherit; background: #222c32; border: 1px solid #495960; border-radius: 4px; font: inherit; }",
@@ -92,6 +94,7 @@ function buildPreview(node) {
     link.target = "_blank";
     link.rel = "noopener";
   }
+  const setHDActions = buildHDResultActions(node, root);
 
   let groups = [];
   let selected = [];
@@ -124,8 +127,11 @@ function buildPreview(node) {
     const hasPair = selected.length >= 2;
     leftSelect.value = String(left);
     rightSelect.value = String(right);
-    display(selected[left], leftImage, leftLink);
-    display(hasPair ? selected[right] : null, rightImage, rightLink);
+    const leftRecord = selected[left];
+    const rightRecord = hasPair ? selected[right] : null;
+    display(leftRecord, leftImage, leftLink);
+    display(rightRecord, rightImage, rightLink);
+    setHDActions(leftRecord, rightRecord);
     stage.toggleAttribute("data-slider", hasPair);
     labels.hidden = selected.length === 0;
     divider.hidden = range.hidden = !hasPair;
@@ -200,7 +206,7 @@ function buildPreview(node) {
   const widget = node.addDOMWidget("LoRA 对比预览", "krea_compare", root, {
     serialize: false,
     hideOnZoom: false,
-    getMinHeight: () => 236,
+    getMinHeight: () => root.querySelector(".krea-compare-hd:not([hidden])") ? 260 : 236,
   });
   widget.serialize = false;
   setFiles([], false);
@@ -284,6 +290,7 @@ app.registerExtension({
       originalExecuted?.call(this, output);
       if (Array.isArray(output?.comparison_images)) {
         buildPreview(this).setFiles(output.comparison_images, true);
+        this.arrange?.();
         this.setDirtyCanvas(true, true);
       }
     };

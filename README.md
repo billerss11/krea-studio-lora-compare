@@ -24,7 +24,9 @@ git clone https://github.com/billerss11/krea-studio-lora-compare.git
 | LoRA 对比总览 | 按模型分行、按方案分列，标注实际 LoRA 和强度。批量提示词各自生成一张总览。 |
 | Google 翻译预览 | 翻译最终提示词。临时连接故障会重试一次，失败时在预览中显示原因和原文。将它接到预览节点，采样分支继续使用原提示词。 |
 
-搭建工作流时，将面板的配置接到各模型的「LoRA 分支设置」。每列的 LoRA 栈接到对应的模型加载和采样路径，各列图像和分支方案接到「LoRA 细节对比」，最后把各分支的结果行接到「LoRA 对比总览」。原图和总览保存在 ComfyUI 输出目录下的 `Krea 2 LoRA Comparison` 文件夹中。
+搭建工作流时，将面板的配置接到各模型的「LoRA 分支设置」。每列的 LoRA 栈接到对应的模型加载和采样路径，各列图像和分支方案接到「LoRA 细节对比」，最后把各分支的结果行接到「LoRA 对比总览」。
+
+每轮图片都保存在 ComfyUI 输出目录的 `Krea 2 LoRA Comparison/<运行编号>/` 中。按文件名排序，`00_总览_` 在前，`01_原图_` 和 `02_高清_` 在后。原图文件名包含模型、方案、种子和提示词序号。
 
 ## SeedVR2 高清输出
 
@@ -32,4 +34,4 @@ git clone https://github.com/billerss11/krea-studio-lora-compare.git
 
 只想放大一张时，在细节卡中选好方案，点「高清左图」或「高清右图」。以往生成的对比原图也可以在「SeedVR2 高清输出」面板中搜索，选中后点「只高清此图」。这些按钮独立提交一次放大任务，直接读取选中的 PNG。
 
-高清图保存在对应原图所属运行的 `HD/<模型分支>/` 下。对比总览继续展示原图。放大使用工作流内的 SeedVR2 7B NVFP4 子图，需要 `seedvr2_7b_nvfp4.safetensors` 和 `ema_vae_fp16.safetensors`。
+高清图直接写入所选原图的运行目录。历史运行的 `Originals/<模型分支>/` 也能从高清面板中选择。对比总览展示原图。放大使用工作流内的 SeedVR2 7B NVFP4 子图，需要 `seedvr2_7b_nvfp4.safetensors` 和 `ema_vae_fp16.safetensors`。

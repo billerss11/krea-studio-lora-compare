@@ -17,50 +17,114 @@ from comfy_execution.graph_utils import ExecutionBlocker
 import folder_paths
 from server import PromptServer
 
-from .results import CATEGORY, HIDDEN, METADATA_KEY, OUTPUT_FOLDER, ROW_INPUTS
+from .results import (
+    CATEGORY, HD_PREFIX, HIDDEN, METADATA_KEY, ORIGINAL_PREFIX, OUTPUT_FOLDER,
+    PROFILES, ROW_INPUTS, SEED_MAX, _slug,
+)
 
 
 LONG_EDGE = {"default": 2048, "min": 64, "max": 16384, "step": 1, "display_name": "目标长边（px）"}
 _INVALID_PATH_CHAR = re.compile(r'[<>:"\\|?*\x00-\x1f]')
 _ORIGINAL_NAME = re.compile(
-    r"(?P<profile>[A-D])_(?P<label>.+)_seed-(?P<seed>\d+)"
-    r"_p(?P<prompt>\d+)_n(?P<batch>\d+)_[0-9a-f]+$"
+    r"(?P<profile>[A-D])_(?P<label>[\w.-]+)_seed-(?P<seed>[0-9]+)"
+    r"_p(?P<prompt>[0-9]+)_n(?P<batch>[0-9]+)_[0-9a-f]+"
 )
 
 
+def _valid_path_part(part):
+    return bool(part) and not part.endswith((".", " ")) and not _INVALID_PATH_CHAR.search(part)
+
+
 def _original_path(original):
-    parts = original.split("/")
+    parts = original.split("/") if isinstance(original, str) else []
+    legacy = len(parts) == 5 and parts[2] == "Originals"
     if (
-        len(parts) != 5 or parts[0] != OUTPUT_FOLDER or parts[2] != "Originals"
-        or Path(parts[-1]).suffix.lower() != ".png"
-        or any(not part or part.endswith((".", " ")) or _INVALID_PATH_CHAR.search(part) for part in parts)
+        (len(parts) != 3 and not legacy) or parts[0] != OUTPUT_FOLDER
+        or not all(map(_valid_path_part, parts))
     ):
-        raise ValueError("请选择本地 Krea 对比运行中 Originals 文件夹内的原始 PNG")
+        raise ValueError("请选择本地 Krea 对比运行中的原图 PNG")
 
     root = Path(folder_paths.get_output_directory()).resolve()
     path = root.joinpath(*parts)
-    if path.resolve() != path or not path.is_file():
+    details = _original_details(path, parts[3] if legacy else None)
+    if details is None:
         raise ValueError("找不到所选的 Krea 对比原始 PNG")
-    return root, path
+    return path, root.joinpath(*parts[:2]), details
 
 
-def _name_details(path):
-    branch = path.parent.name
-    match = _ORIGINAL_NAME.fullmatch(path.stem.removeprefix(f"{branch}_"))
+def _name_details(path, legacy_branch=None):
+    if legacy_branch is None:
+        if not path.stem.startswith(ORIGINAL_PREFIX):
+            return None
+        branch, separator, stem = path.stem[len(ORIGINAL_PREFIX):].partition("__")
+        if not separator or not re.fullmatch(r"[\w.-]+", branch):
+            return None
+    else:
+        branch = legacy_branch
+        prefix = f"{branch}_"
+        if not path.stem.startswith(prefix):
+            return None
+        stem = path.stem[len(prefix):]
+
+    match = _ORIGINAL_NAME.fullmatch(stem)
     if match is None:
-        return {"branch": branch}
+        return None
     return {
-        "branch": branch.replace("_", " "),
+        "branch": branch,
         "profile": match["profile"],
-        "label": match["label"].replace("_", " "),
+        "label": re.sub(r"_+", " ", match["label"]),
         "seed": int(match["seed"]),
         "prompt_index": int(match["prompt"]) - 1,
         "batch_index": int(match["batch"]) - 1,
     }
 
 
-def _original_lineage(image, path):
-    lineage = _name_details(path)
+def _renamed_original_details(path, legacy_branch):
+    try:
+        with Image.open(path, formats=("PNG",)) as png:
+            # Krea writes its metadata before the pixel data.
+            saved = json.loads(png.info.get(METADATA_KEY, "null"))
+    except (OSError, ValueError, TypeError, SyntaxError, RecursionError, Image.DecompressionBombError):
+        return None
+    if not isinstance(saved, dict) or saved.get("kind") != "original":
+        return None
+
+    branch = saved.get("branch")
+    profile = saved.get("profile")
+    seed = saved.get("seed")
+    prompt_index = saved.get("prompt_index")
+    batch_index = saved.get("batch_index")
+    if (
+        not isinstance(branch, str) or not branch.strip() or _slug(branch, "Krea_2", 28) != legacy_branch
+        or profile not in tuple(PROFILES)
+        or type(seed) is not int or not 0 <= seed <= SEED_MAX
+        or any(type(index) is not int or index < 0 for index in (prompt_index, batch_index))
+    ):
+        return None
+    label = saved.get("label")
+    return {
+        "branch": legacy_branch,
+        "profile": profile,
+        "label": label if isinstance(label, str) and label.strip() else path.stem,
+        "seed": seed,
+        "prompt_index": prompt_index,
+        "batch_index": batch_index,
+    }
+
+
+def _original_details(path, legacy_branch):
+    if path.suffix.lower() != ".png" or not _valid_path_part(path.name):
+        return None
+    details = _name_details(path, legacy_branch)
+    if details is None and legacy_branch is None:
+        return None
+    if not path.is_file() or path.resolve() != path:
+        return None
+    return details if details is not None else _renamed_original_details(path, legacy_branch)
+
+
+def _original_lineage(image, details):
+    lineage = {**details, "branch": re.sub(r"_+", " ", details["branch"])}
     try:
         saved = json.loads(image.text.get(METADATA_KEY, "null"))
     except (TypeError, ValueError):
@@ -69,6 +133,8 @@ def _original_lineage(image, path):
         if saved.get("kind", "original") != "original":
             raise ValueError("请选择原始 PNG")
         lineage.update(saved)
+        if not isinstance(lineage["label"], str) or not lineage["label"].strip():
+            lineage["label"] = details["label"]
     lineage.update(width=image.width, height=image.height)
     return lineage
 
@@ -192,7 +258,7 @@ class KreaStudioHDLoad:
         return {"required": {"source": ("KREA_HD_SOURCE",)}}
 
     def load(self, source):
-        _, path = _original_path(source["original"])
+        path, _, _ = _original_path(source["original"])
         with Image.open(path, formats=("PNG",)) as png, png.convert("RGB") as rgb:
             pixels = np.array(rgb, dtype=np.float32) / 255.0
         return (torch.from_numpy(pixels).unsqueeze(0),)
@@ -209,9 +275,9 @@ class KreaStudioHDPick:
         return {"required": {"original": ("STRING", {"default": "", "display_name": "原图"})}}
 
     def pick(self, original):
-        _, path = _original_path(original)
+        path, _, details = _original_path(original)
         with Image.open(path, formats=("PNG",)) as png:
-            lineage = _original_lineage(png, path)
+            lineage = _original_lineage(png, details)
         return {**lineage, "original": original}, True
 
 
@@ -237,18 +303,14 @@ class KreaStudioHDSave:
         return float("nan")
 
     def save(self, images, source, long_edge, prompt=None, extra_pnginfo=None):
-        root, path = _original_path(source["original"])
-        target = path.parents[2]
-        for part in ("HD", path.parent.name):
-            target = target / part
-            target.mkdir(exist_ok=True)
-            if target.resolve(strict=True) != target:
-                raise ValueError("高清输出须保存在 Krea 对比运行的 HD 文件夹内")
-        subfolder = target.relative_to(root).as_posix()
+        path, target, details = _original_path(source["original"])
+        original_stem = path.stem.removeprefix(ORIGINAL_PREFIX) if path.parent == target else path.stem
+        stem = f"{HD_PREFIX}{original_stem}_HD-{long_edge}"
+        subfolder = f"{OUTPUT_FOLDER}/{target.name}"
 
         with Image.open(path, formats=("PNG",)) as png:
             # Keep the row's values when the original was saved with PNG metadata disabled.
-            lineage = {**_original_lineage(png, path), **source}
+            lineage = {**_original_lineage(png, details), **source}
             text = dict(png.text)
             source_width, source_height = png.size
 
@@ -266,13 +328,13 @@ class KreaStudioHDSave:
                     "height": image.height,
                     "recipe": {"engine": "SeedVR2", "long_edge": long_edge},
                 }, prompt, extra_pnginfo)
-                filename = _write_hd(image, target, f"{path.stem}_HD-{long_edge}", metadata)
+                filename = _write_hd(image, target, stem, metadata)
             files.append({"filename": filename, "subfolder": subfolder, "type": "output"})
         return {"ui": {"images": files}}
 
 
 def _is_plain_directory(path):
-    return path.is_dir() and path.resolve() == path
+    return _valid_path_part(path.name) and path.is_dir() and path.resolve() == path
 
 
 def _original_choices(query, limit):
@@ -289,35 +351,34 @@ def _original_choices(query, limit):
     items = []
     search = query.casefold().split()
     for run in runs:
+        candidates = [(path, None) for path in run.iterdir() if path.name.startswith(ORIGINAL_PREFIX)]
         originals = run / "Originals"
-        if not _is_plain_directory(originals):
-            continue
+        if _is_plain_directory(originals):
+            for branch in originals.iterdir():
+                if _is_plain_directory(branch):
+                    candidates.extend((path, branch.name) for path in branch.iterdir())
         matches = []
-        for branch in originals.iterdir():
-            if not _is_plain_directory(branch):
+        for path, legacy_branch in candidates:
+            details = _original_details(path, legacy_branch)
+            if details is None:
                 continue
-            for path in branch.glob("*.png"):
-                if not path.is_file() or path.resolve() != path:
-                    continue
-                original = path.relative_to(root).as_posix()
-                details = _name_details(path)
-                title = path.stem
-                if "profile" in details:
-                    title = (
-                        f"{details['branch']} · {details['profile']} · {details['label']}"
-                        f" · p{details['prompt_index'] + 1:03} · #{details['batch_index'] + 1}"
-                    )
-                searchable = f"{original} {title}".casefold()
-                if all(word in searchable for word in search):
-                    matches.append((path.stat().st_mtime, original, title))
+            original = path.relative_to(root).as_posix()
+            branch = re.sub(r"_+", " ", details["branch"])
+            title = (
+                f"{branch} · {details['profile']} · {details['label']}"
+                f" · p{details['prompt_index'] + 1:03} · #{details['batch_index'] + 1}"
+            )
+            searchable = f"{original} {title}".casefold()
+            if all(word in searchable for word in search):
+                matches.append((path.stat().st_mtime, original, title, details["branch"]))
         matches.sort(reverse=True)
-        for _, original, title in matches:
+        for _, original, title, branch in matches:
             if len(items) == limit:
                 return {"originals": items, "has_more": True}
             file = Path(original)
             items.append({
                 "original": original, "filename": file.name, "subfolder": file.parent.as_posix(),
-                "type": "output", "title": title, "branch": file.parent.name, "run": run.name,
+                "type": "output", "title": title, "branch": branch, "run": run.name,
             })
     return {"originals": items, "has_more": False}
 

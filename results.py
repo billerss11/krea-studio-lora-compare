@@ -16,6 +16,9 @@ import folder_paths
 
 CATEGORY = "Krea Studio / LoRA Comparison"
 OUTPUT_FOLDER = "Krea 2 LoRA Comparison"
+GRID_PREFIX = "00_总览_"
+ORIGINAL_PREFIX = "01_原图_"
+HD_PREFIX = "02_高清_"
 PROFILES = "ABCD"
 IMAGE_INPUTS = tuple(f"image_{letter.lower()}" for letter in PROFILES)
 ROW_INPUTS = tuple(f"row_{index}" for index in range(1, 9))
@@ -52,8 +55,8 @@ def _metadata(prompt, extra_pnginfo, comparison):
     return metadata
 
 
-def _save_png(image, run_id, folder, name, metadata):
-    subfolder = os.path.join(OUTPUT_FOLDER, _slug(run_id, "run", 16), folder)
+def _save_png(image, run_id, name, metadata):
+    subfolder = os.path.join(OUTPUT_FOLDER, _slug(run_id, "run", 16))
     output_dir = Path(folder_paths.get_output_directory())
     target = output_dir / subfolder
     if not folder_paths.is_within_directory(output_dir, target):
@@ -151,7 +154,7 @@ class KreaStudioCompareResult:
                 "profiles": [],
             }
             profile_labels = {letter: label for letter, label, _ in profiles}
-            branch_folder = _slug(branch_name, "Krea_2", 28)
+            branch_slug = re.sub(r"_+", "_", _slug(branch_name, "Krea_2", 28))
             for letter, label, rendered in profiles:
                 files = []
                 for batch_index, data in enumerate(rendered):
@@ -172,11 +175,11 @@ class KreaStudioCompareResult:
                             "height": image.height,
                         }
                         name = (
-                            f"{branch_folder}_{letter}_{_slug(label, 'Profile')}_seed-{seed_value}"
+                            f"{ORIGINAL_PREFIX}{branch_slug}__{letter}_{_slug(label, 'Profile')}_seed-{seed_value}"
                             f"_p{index + 1:03}_n{batch_index + 1:02}"
                         )
                         file = _save_png(
-                            image, run_id, f"Originals/{branch_folder}", name,
+                            image, run_id, name,
                             _metadata(_value(prompt, 0), _value(extra_pnginfo, 0), lineage),
                         )
                     files.append(file)
@@ -317,10 +320,10 @@ class KreaStudioCompareOverview:
                 "seed": seed,
                 "rows": rows,
             }
-            prefix = f"LoRA_Comparison_seed-{seed}_p{prompt_index + 1:03}"
+            prefix = f"{GRID_PREFIX}p{prompt_index + 1:03}_seed-{seed}"
             with _contact_sheet(rows) as sheet:
                 files.append(_save_png(
-                    sheet, run_id, "Grids", prefix,
+                    sheet, run_id, prefix,
                     _metadata(_value(prompt, 0), _value(extra_pnginfo, 0), comparison),
                 ))
         return {"ui": {"images": files}}
